@@ -1609,7 +1609,6 @@ version = "0.2.8"
 dependencies = [
  "clap_lex",
  "dirs",
- "jsonwebtoken",
  "narrowlink-types",
  "serde",
  "thiserror 2.0.27",
