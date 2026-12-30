@@ -6,4 +6,8 @@ pub enum MessageError {
     JwtError(#[from] jsonwebtoken::errors::Error),
     #[error("SerdeJson Error: {0}")]
     SerdeJsonError(#[from] serde_json::Error),
+    #[error("Invalid token type")]
+    InvalidTokenType,
+    #[error("Invalid token secret")]
+    InvalidSecret,
 }

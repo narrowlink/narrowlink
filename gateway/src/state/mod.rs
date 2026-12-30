@@ -48,8 +48,7 @@ use tracing::{Instrument, debug, info, instrument, trace, warn};
 pub struct State {
     #[allow(dead_code)]
     name: String,
-    client_token: Vec<u8>,
-    agent_token: Vec<u8>,
+    secret: Vec<u8>,
     message_receiver: UnboundedReceiver<InBound>,
     message_sender: UnboundedSender<InBound>,
     certificate_manager: std::option::Option<
@@ -318,14 +317,14 @@ impl State {
                             // debug!("Client Event Received");
                             //Client Event
                             //todo client request acl
-                            if let Ok(client_token) = ClientToken::from_str(&token, &self.client_token) {
+                            if let Ok(client_token) = ClientToken::from_str(&token, &self.secret) {
                                 let client_event_span = tracing::span!(tracing::Level::TRACE, "client", user_id = %client_token.uid, client_name = %client_token.name);
                                 let _client_event_gaurd = client_event_span.enter();
                                 trace!("Client Token Verification Success");
                                 let Some(policies) = resolve_client_policies(
                                     &client_token,
                                     acl.as_deref(),
-                                    &self.client_token,
+                                    &self.secret,
                                 ) else {
                                     trace!(
                                         "Client {}:{} policies not match",
@@ -361,7 +360,7 @@ impl State {
                                 // }) else{
 
                                 let Ok(agent_token) =
-                                AgentToken::from_str(&token, &self.agent_token) else
+                                AgentToken::from_str(&token, &self.secret) else
                                 {
                                     let _ = response.send(Err(ResponseErrors::Unauthorized));
                                     continue
@@ -380,7 +379,7 @@ impl State {
                                 let (sender, receiver) = stream.split();
 
 
-                                let p = publish.and_then(|a|serde_json::from_str::<Vec<String>>(&a).ok()).and_then(|a|a.into_iter().map(|p|AgentPublishToken::from_str(&p, &self.agent_token).ok()).collect::<Option<Vec<AgentPublishToken>>>());
+                                let p = publish.and_then(|a|serde_json::from_str::<Vec<String>>(&a).ok()).and_then(|a|a.into_iter().map(|p|AgentPublishToken::from_str(&p, &self.secret).ok()).collect::<Option<Vec<AgentPublishToken>>>());
                                 let mut publish_hosts = Vec::new();
                                 for publish_token in p.unwrap_or(Vec::new()){
                                     if publish_token.name == agent_token.name && publish_token.uid == agent_token.uid {
@@ -439,7 +438,7 @@ impl State {
                             if let Some(command) = command {
                                 //Client Data
                                 let Ok(client_token) =
-                                ClientToken::from_str(&token, &self.client_token) else
+                                ClientToken::from_str(&token, &self.secret) else
                                 {
                                     let _ = response.send(Err(ResponseErrors::Unauthorized));
                                     continue
@@ -497,7 +496,7 @@ impl State {
                             } else {
                                 //Agent Data
                                 let Ok(agent_token) =
-                                AgentToken::from_str(&token, &self.agent_token) else
+                                AgentToken::from_str(&token, &self.secret) else
                                 {
                                     let _ = response.send(Err(ResponseErrors::Unauthorized));
                                     continue
@@ -587,8 +586,7 @@ impl State {
         let (message_sender, message_receiver) = mpsc::unbounded_channel::<InBound>();
         Self {
             name: conf.name.to_owned(),
-            client_token: conf.secret.clone(),
-            agent_token: conf.secret.clone().into_iter().rev().collect::<Vec<u8>>(),
+            secret: conf.secret.clone(),
             message_receiver,
             message_sender,
             certificate_manager,
@@ -757,8 +755,7 @@ mod tests {
         let (message_sender, message_receiver) = mpsc::unbounded_channel();
         let mut state = State {
             name: "test-gateway".to_owned(),
-            client_token: SECRET.to_vec(),
-            agent_token: SECRET.iter().rev().copied().collect(),
+            secret: SECRET.to_vec(),
             message_receiver,
             message_sender: message_sender.clone(),
             certificate_manager: None,
@@ -819,5 +816,178 @@ mod tests {
         ));
 
         handle.abort();
+    }
+
+    #[tokio::test]
+    async fn event_and_data_requests_reject_cross_purpose_tokens() {
+        use narrowlink_types::generic::{Connect, Protocol};
+        use narrowlink_types::publish::PublishHost;
+
+        let peer: SocketAddr = "127.0.0.1:4001".parse().unwrap();
+
+        for secret in [SECRET, b"aaaaaaaa".as_slice()] {
+            let (message_sender, message_receiver) = mpsc::unbounded_channel();
+            let mut state = State {
+                name: "test-gateway".to_owned(),
+                secret: secret.to_vec(),
+                message_receiver,
+                message_sender: message_sender.clone(),
+                certificate_manager: None,
+            };
+            let handle = tokio::spawn(async move { state.run().await });
+
+            let uid = Uuid::new_v4();
+            let client_jwt = make_client_token(uid, "alice", vec![])
+                .to_string(secret)
+                .unwrap();
+            let policy_jwt = sign_policy_token(uid, "alice", 1025, PolicyType::WhiteList, secret);
+            let agent_jwt = AgentToken {
+                uid,
+                name: "agent-1".to_owned(),
+                exp: future_exp(),
+            }
+            .to_string(secret)
+            .unwrap();
+            let publish_jwt = AgentPublishToken {
+                uid,
+                name: "agent-1".to_owned(),
+                exp: future_exp(),
+                publish_hosts: vec![PublishHost {
+                    host: "example.com".to_owned(),
+                    port: 0,
+                    connect: Connect {
+                        host: "127.0.0.1".to_owned(),
+                        port: 8080,
+                        protocol: Protocol::HTTP,
+                        cryptography: None,
+                        sign: None,
+                    },
+                }],
+            }
+            .to_string(secret)
+            .unwrap();
+
+            // PolicyToken and AgentPublishToken must be rejected as EventRequest NL-TOKEN
+            for bad_token in [&policy_jwt, &publish_jwt] {
+                let (_stream_tx, stream_rx) = oneshot::channel();
+                let (resp_tx, resp_rx) = oneshot::channel();
+                message_sender
+                    .send(InBound::EventRequest(
+                        ServiceEventRequest {
+                            token: (*bad_token).clone(),
+                            acl: None,
+                            publish: None,
+                        },
+                        stream_rx,
+                        peer,
+                        None,
+                        resp_tx,
+                    ))
+                    .unwrap();
+                assert!(matches!(
+                    resp_rx.await.unwrap(),
+                    Err(ResponseErrors::Unauthorized)
+                ));
+            }
+
+            // PolicyToken must be rejected on client DataRequest
+            let (_sock_tx, sock_rx) = oneshot::channel();
+            let (resp_tx, resp_rx) = oneshot::channel();
+            message_sender
+                .send(InBound::DataRequest(
+                    ServiceDataRequest {
+                        token: policy_jwt.clone(),
+                        command: Some("{}".to_owned()),
+                        session: None,
+                        connection: None,
+                        connecting_address: None,
+                    },
+                    sock_rx,
+                    peer,
+                    None,
+                    resp_tx,
+                ))
+                .unwrap();
+            assert!(matches!(
+                resp_rx.await.unwrap(),
+                Err(ResponseErrors::Unauthorized)
+            ));
+
+            // AgentPublishToken must be rejected on agent DataRequest
+            let (_sock_tx, sock_rx) = oneshot::channel();
+            let (resp_tx, resp_rx) = oneshot::channel();
+            message_sender
+                .send(InBound::DataRequest(
+                    ServiceDataRequest {
+                        token: publish_jwt.clone(),
+                        command: None,
+                        session: None,
+                        connection: None,
+                        connecting_address: None,
+                    },
+                    sock_rx,
+                    peer,
+                    None,
+                    resp_tx,
+                ))
+                .unwrap();
+            assert!(matches!(
+                resp_rx.await.unwrap(),
+                Err(ResponseErrors::Unauthorized)
+            ));
+
+            // ClientToken must authenticate as a client (session: Some), never as an agent
+            let (stream_tx, stream_rx) = oneshot::channel();
+            let (resp_tx, resp_rx) = oneshot::channel();
+            message_sender
+                .send(InBound::EventRequest(
+                    ServiceEventRequest {
+                        token: client_jwt,
+                        acl: None,
+                        publish: None,
+                    },
+                    stream_rx,
+                    peer,
+                    None,
+                    resp_tx,
+                ))
+                .unwrap();
+            assert!(matches!(
+                resp_rx.await.unwrap(),
+                Ok(ResponseHeaders {
+                    session: Some(_),
+                    connection: None
+                })
+            ));
+            drop(stream_tx);
+
+            // Valid AgentToken + AgentPublishToken must authenticate as an agent (session: None)
+            let publish_header = serde_json::to_string(&vec![&publish_jwt]).unwrap();
+            let (stream_tx, stream_rx) = oneshot::channel();
+            let (resp_tx, resp_rx) = oneshot::channel();
+            message_sender
+                .send(InBound::EventRequest(
+                    ServiceEventRequest {
+                        token: agent_jwt,
+                        acl: None,
+                        publish: Some(publish_header),
+                    },
+                    stream_rx,
+                    peer,
+                    None,
+                    resp_tx,
+                ))
+                .unwrap();
+            assert!(matches!(
+                resp_rx.await.unwrap(),
+                Ok(ResponseHeaders {
+                    session: None,
+                    connection: None
+                })
+            ));
+            drop(stream_tx);
+
+            handle.abort();
+        }
     }
 }
