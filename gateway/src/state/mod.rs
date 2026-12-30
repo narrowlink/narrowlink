@@ -1,6 +1,6 @@
 use futures_util::StreamExt;
 use rcgen::{CertificateParams, DistinguishedName};
-use std::{net::SocketAddr, str::FromStr};
+use std::{collections::HashMap, net::SocketAddr, str::FromStr};
 use uuid::Uuid;
 mod agent;
 mod client;
@@ -18,6 +18,7 @@ use crate::{
 use narrowlink_network::{UniversalStream, error::NetworkError, event::NarrowEvent};
 use narrowlink_types::{
     NatType,
+    policy::Policy,
     token::{AgentPublishToken, AgentToken, ClientToken},
 };
 use narrowlink_types::{
@@ -95,6 +96,37 @@ pub enum ResponseErrors {
     Forbidden,
     NotAcceptable(Option<&'static str>),
     NotFound(Option<&'static str>),
+}
+
+fn resolve_client_policies(
+    client_token: &ClientToken,
+    acl: Option<&str>,
+    secret: &[u8],
+) -> Option<Vec<Policy>> {
+    if client_token.policies.is_empty() {
+        return Some(Vec::new());
+    }
+
+    let raw_tokens = serde_json::from_str::<Vec<String>>(acl?).ok()?;
+    let mut policy_by_pid = HashMap::new();
+    for raw_token in raw_tokens {
+        let policy_token = PolicyToken::from_str(&raw_token, secret).ok()?;
+        if policy_token.name != client_token.name || policy_token.uid != client_token.uid {
+            continue;
+        }
+        if policy_by_pid
+            .insert(policy_token.pid, policy_token.policy)
+            .is_some()
+        {
+            return None;
+        }
+    }
+
+    client_token
+        .policies
+        .iter()
+        .map(|pid| policy_by_pid.get(pid).cloned())
+        .collect()
 }
 
 impl State {
@@ -290,21 +322,17 @@ impl State {
                                 let client_event_span = tracing::span!(tracing::Level::TRACE, "client", user_id = %client_token.uid, client_name = %client_token.name);
                                 let _client_event_gaurd = client_event_span.enter();
                                 trace!("Client Token Verification Success");
-                                // if client_token.policies.
-                                let mut policies = Vec::new();
-
-                                let p = acl.and_then(|a|serde_json::from_str::<Vec<String>>(&a).ok()).and_then(|a|a.into_iter().map(|p|PolicyToken::from_str(&p, &self.client_token).ok()).collect::<Option<Vec<PolicyToken>>>());
-                                for pid in &client_token.policies{ // important to keep order
-                                    for policy_token in p.as_ref().unwrap_or(&Vec::new()){
-                                        if &policy_token.pid == pid && policy_token.name == client_token.name && policy_token.uid == client_token.uid {
-                                            policies.push(policy_token.policy.clone());
-                                        }
-                                    }
-                                }
-                                if client_token.policies.len() != policies.len(){
-                                    trace!("Client {}:{} policies not match",client_token.uid,client_token.name);
+                                let Some(policies) = resolve_client_policies(
+                                    &client_token,
+                                    acl.as_deref(),
+                                    &self.client_token,
+                                ) else {
+                                    trace!(
+                                        "Client {}:{} policies not match",
+                                        client_token.uid, client_token.name
+                                    );
                                     let _ = response.send(Err(ResponseErrors::Unauthorized));
-                                    continue
+                                    continue;
                                 };
 
                                 let session = Uuid::new_v4();
@@ -606,3 +634,190 @@ impl State {
 //         }
 //     }
 // }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use narrowlink_types::policy::PolicyType;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    const SECRET: &[u8] = b"test-gateway-secret";
+
+    fn future_exp() -> usize {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as usize
+            + 3600
+    }
+
+    fn make_client_token(uid: Uuid, name: &str, policies: Vec<u32>) -> ClientToken {
+        ClientToken {
+            uid,
+            name: name.to_owned(),
+            exp: future_exp(),
+            policies,
+        }
+    }
+
+    fn sign_policy_token(
+        uid: Uuid,
+        name: &str,
+        pid: u32,
+        policy_type: PolicyType,
+        secret: &[u8],
+    ) -> String {
+        PolicyToken {
+            uid,
+            name: name.to_owned(),
+            exp: future_exp(),
+            pid,
+            policy: Policy {
+                policy_type,
+                policies: vec![],
+            },
+        }
+        .to_string(secret)
+        .unwrap()
+    }
+
+    #[test]
+    fn duplicate_pid_cannot_satisfy_missing_policy() {
+        let uid = Uuid::new_v4();
+        let client_token = make_client_token(uid, "alice", vec![1024, 1025]);
+        let jwt_1024 = sign_policy_token(uid, "alice", 1024, PolicyType::WhiteList, SECRET);
+        let acl = serde_json::to_string(&vec![&jwt_1024, &jwt_1024]).unwrap();
+
+        assert!(resolve_client_policies(&client_token, Some(&acl), SECRET).is_none());
+    }
+
+    #[test]
+    fn duplicate_pid_rejected_even_when_all_required_pids_present() {
+        let uid = Uuid::new_v4();
+        let client_token = make_client_token(uid, "alice", vec![1024, 1025]);
+        let jwt_1024 = sign_policy_token(uid, "alice", 1024, PolicyType::WhiteList, SECRET);
+        let jwt_1024_alt = sign_policy_token(uid, "alice", 1024, PolicyType::BlackList, SECRET);
+        let jwt_1025 = sign_policy_token(uid, "alice", 1025, PolicyType::BlackList, SECRET);
+        let acl = serde_json::to_string(&vec![&jwt_1024, &jwt_1024_alt, &jwt_1025]).unwrap();
+
+        assert!(resolve_client_policies(&client_token, Some(&acl), SECRET).is_none());
+    }
+
+    #[test]
+    fn resolves_required_policies_in_client_token_order() {
+        let uid = Uuid::new_v4();
+        let client_token = make_client_token(uid, "alice", vec![1024, 1025]);
+        let jwt_1024 = sign_policy_token(uid, "alice", 1024, PolicyType::WhiteList, SECRET);
+        let jwt_1025 = sign_policy_token(uid, "alice", 1025, PolicyType::BlackList, SECRET);
+        let acl = serde_json::to_string(&vec![&jwt_1025, &jwt_1024]).unwrap();
+
+        let policies = resolve_client_policies(&client_token, Some(&acl), SECRET).unwrap();
+        assert_eq!(policies.len(), 2);
+        assert_eq!(policies[0].policy_type, PolicyType::WhiteList);
+        assert_eq!(policies[1].policy_type, PolicyType::BlackList);
+    }
+
+    #[test]
+    fn rejects_missing_acl_invalid_jwt_or_mismatched_identity() {
+        let uid = Uuid::new_v4();
+        let other_uid = Uuid::new_v4();
+        let client_token = make_client_token(uid, "alice", vec![1024, 1025]);
+        let jwt_1024 = sign_policy_token(uid, "alice", 1024, PolicyType::WhiteList, SECRET);
+        let jwt_1025_wrong_secret =
+            sign_policy_token(uid, "alice", 1025, PolicyType::BlackList, b"wrong-secret");
+        let jwt_1025_wrong_uid =
+            sign_policy_token(other_uid, "alice", 1025, PolicyType::BlackList, SECRET);
+        let jwt_1025_wrong_name =
+            sign_policy_token(uid, "bob", 1025, PolicyType::BlackList, SECRET);
+
+        assert!(resolve_client_policies(&client_token, None, SECRET).is_none());
+
+        for bad in [
+            jwt_1025_wrong_secret,
+            jwt_1025_wrong_uid,
+            jwt_1025_wrong_name,
+        ] {
+            let acl = serde_json::to_string(&vec![&jwt_1024, &bad]).unwrap();
+            assert!(resolve_client_policies(&client_token, Some(&acl), SECRET).is_none());
+        }
+    }
+
+    #[test]
+    fn empty_required_policies_succeeds_without_acl() {
+        let uid = Uuid::new_v4();
+        let client_token = make_client_token(uid, "alice", vec![]);
+
+        let policies = resolve_client_policies(&client_token, None, SECRET).unwrap();
+        assert!(policies.is_empty());
+    }
+
+    #[tokio::test]
+    async fn event_request_rejects_duplicate_pid_and_accepts_distinct_pids() {
+        let (message_sender, message_receiver) = mpsc::unbounded_channel();
+        let mut state = State {
+            name: "test-gateway".to_owned(),
+            client_token: SECRET.to_vec(),
+            agent_token: SECRET.iter().rev().copied().collect(),
+            message_receiver,
+            message_sender: message_sender.clone(),
+            certificate_manager: None,
+        };
+        let handle = tokio::spawn(async move { state.run().await });
+
+        let uid = Uuid::new_v4();
+        let token = make_client_token(uid, "alice", vec![1024, 1025])
+            .to_string(SECRET)
+            .unwrap();
+        let jwt_1024 = sign_policy_token(uid, "alice", 1024, PolicyType::WhiteList, SECRET);
+        let jwt_1025 = sign_policy_token(uid, "alice", 1025, PolicyType::BlackList, SECRET);
+        let peer: SocketAddr = "127.0.0.1:4000".parse().unwrap();
+
+        let dup_acl = serde_json::to_string(&vec![&jwt_1024, &jwt_1024]).unwrap();
+        let (_stream_tx, stream_rx) = oneshot::channel();
+        let (resp_tx, resp_rx) = oneshot::channel();
+        message_sender
+            .send(InBound::EventRequest(
+                ServiceEventRequest {
+                    token: token.clone(),
+                    acl: Some(dup_acl),
+                    publish: None,
+                },
+                stream_rx,
+                peer,
+                None,
+                resp_tx,
+            ))
+            .unwrap();
+        assert!(matches!(
+            resp_rx.await.unwrap(),
+            Err(ResponseErrors::Unauthorized)
+        ));
+
+        let valid_acl = serde_json::to_string(&vec![&jwt_1025, &jwt_1024]).unwrap();
+        let (_stream_tx, stream_rx) = oneshot::channel();
+        let (resp_tx, resp_rx) = oneshot::channel();
+        message_sender
+            .send(InBound::EventRequest(
+                ServiceEventRequest {
+                    token,
+                    acl: Some(valid_acl),
+                    publish: None,
+                },
+                stream_rx,
+                peer,
+                None,
+                resp_tx,
+            ))
+            .unwrap();
+        assert!(matches!(
+            resp_rx.await.unwrap(),
+            Ok(ResponseHeaders {
+                session: Some(_),
+                connection: None
+            })
+        ));
+
+        handle.abort();
+    }
+}
