@@ -304,7 +304,11 @@ impl QuicStream {
         root_store
             .add(rustls::pki_types::CertificateDer::from(cert))
             .map_err(|_| NetworkError::TlsError)?;
-        let mut config = rustls::ClientConfig::builder()
+        #[allow(deprecated)]
+        let provider = rustls::crypto::ring::default_provider().into();
+        let mut config = rustls::ClientConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .map_err(|_| NetworkError::TlsError)?
             .with_root_certificates(root_store)
             .with_no_client_auth();
         config.enable_sni = false;

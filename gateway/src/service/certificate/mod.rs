@@ -97,7 +97,10 @@ impl Certificate {
         }
         let private_key = rustls::pki_types::PrivateKeyDer::try_from(private_key)
             .map_err(|_| GatewayError::Invalid("Invalid private key"))?;
-        let mut config = rustls::ServerConfig::builder()
+        #[allow(deprecated)]
+        let provider = rustls::crypto::ring::default_provider().into();
+        let mut config = rustls::ServerConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()?
             .with_no_client_auth()
             .with_single_cert(certificate_chain.clone(), private_key)?;
         config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];

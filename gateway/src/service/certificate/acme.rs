@@ -162,7 +162,10 @@ impl Acme {
             params.custom_extensions = vec![rcgen::CustomExtension::new_acme_identifier(digest)];
             let key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256)?;
             let cert = params.self_signed(&key)?;
-            let mut server_config = rustls::ServerConfig::builder()
+            #[allow(deprecated)]
+            let provider = rustls::crypto::ring::default_provider().into();
+            let mut server_config = rustls::ServerConfig::builder_with_provider(provider)
+                .with_safe_default_protocol_versions()?
                 .with_no_client_auth()
                 .with_single_cert(
                     vec![cert.der().clone()],

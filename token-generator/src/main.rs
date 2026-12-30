@@ -16,12 +16,10 @@ fn main() -> Result<(), TokenGeneratorError> {
         }
         match token {
             TokenType::Client(client) => {
-                let Ok(ct) = jsonwebtoken::encode(
-                    &Header::new(Algorithm::default()),
-                    &client,
-                    &EncodingKey::from_secret(&config.secret),
-                ) else {
-                    return Err(TokenGeneratorError::TokenGenerationError); // unreachable
+                let Ok(ct) = EncodingKey::from_secret(&config.secret).and_then(|key| {
+                    jsonwebtoken::encode(&Header::new(Algorithm::default()), &client, &key)
+                }) else {
+                    return Err(TokenGeneratorError::TokenGenerationError);
                 };
                 println!("Client Token: {}:{}\r\n{}", client.uid, client.name, ct);
             }
@@ -29,12 +27,10 @@ fn main() -> Result<(), TokenGeneratorError> {
                 if policy.pid < 1024 {
                     return Err(TokenGeneratorError::InvalidPolicyId);
                 }
-                let Ok(ct) = jsonwebtoken::encode(
-                    &Header::new(Algorithm::default()),
-                    &policy,
-                    &EncodingKey::from_secret(&config.secret),
-                ) else {
-                    return Err(TokenGeneratorError::TokenGenerationError); // unreachable
+                let Ok(ct) = EncodingKey::from_secret(&config.secret).and_then(|key| {
+                    jsonwebtoken::encode(&Header::new(Algorithm::default()), &policy, &key)
+                }) else {
+                    return Err(TokenGeneratorError::TokenGenerationError);
                 };
                 println!(
                     "Policy Token: {}:{}:{}\r\n{}",
@@ -42,26 +38,24 @@ fn main() -> Result<(), TokenGeneratorError> {
                 );
             }
             TokenType::Agent(agent) => {
-                let Ok(at) = jsonwebtoken::encode(
-                    &Header::new(Algorithm::default()),
-                    &agent,
-                    &EncodingKey::from_secret(
-                        &config.secret.clone().into_iter().rev().collect::<Vec<u8>>(),
-                    ),
-                ) else {
-                    return Err(TokenGeneratorError::TokenGenerationError); // unreachable
+                let Ok(at) = EncodingKey::from_secret(
+                    &config.secret.clone().into_iter().rev().collect::<Vec<u8>>(),
+                )
+                .and_then(|key| {
+                    jsonwebtoken::encode(&Header::new(Algorithm::default()), &agent, &key)
+                }) else {
+                    return Err(TokenGeneratorError::TokenGenerationError);
                 };
                 println!("Agent Token: {}:{}\r\n{}", agent.uid, agent.name, at);
             }
             TokenType::AgentPublish(publish_token) => {
-                let Ok(pt) = jsonwebtoken::encode(
-                    &Header::new(Algorithm::default()),
-                    &publish_token,
-                    &EncodingKey::from_secret(
-                        &config.secret.clone().into_iter().rev().collect::<Vec<u8>>(),
-                    ),
-                ) else {
-                    return Err(TokenGeneratorError::TokenGenerationError); // unreachable
+                let Ok(pt) = EncodingKey::from_secret(
+                    &config.secret.clone().into_iter().rev().collect::<Vec<u8>>(),
+                )
+                .and_then(|key| {
+                    jsonwebtoken::encode(&Header::new(Algorithm::default()), &publish_token, &key)
+                }) else {
+                    return Err(TokenGeneratorError::TokenGenerationError);
                 };
                 println!(
                     "Publish Token: {}:{}\r\n{}",
