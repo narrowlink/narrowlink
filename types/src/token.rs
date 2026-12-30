@@ -18,7 +18,7 @@ impl ClientToken {
     pub fn from_str(s: &str, token: &[u8]) -> Result<ClientToken, MessageError> {
         Ok(jsonwebtoken::decode::<ClientToken>(
             s,
-            &DecodingKey::from_secret(token),
+            &DecodingKey::from_secret(token)?,
             &Validation::new(Algorithm::default()),
         )?
         .claims)
@@ -28,7 +28,7 @@ impl ClientToken {
         Ok(jsonwebtoken::encode(
             &Header::new(Algorithm::default()),
             self,
-            &EncodingKey::from_secret(token),
+            &EncodingKey::from_secret(token)?,
         )?)
     }
 }
@@ -45,7 +45,7 @@ impl PolicyToken {
     pub fn from_str(s: &str, token: &[u8]) -> Result<Self, MessageError> {
         Ok(jsonwebtoken::decode::<PolicyToken>(
             s,
-            &DecodingKey::from_secret(token),
+            &DecodingKey::from_secret(token)?,
             &Validation::new(Algorithm::default()),
         )?
         .claims)
@@ -55,7 +55,7 @@ impl PolicyToken {
         Ok(jsonwebtoken::encode(
             &Header::new(Algorithm::default()),
             self,
-            &EncodingKey::from_secret(token),
+            &EncodingKey::from_secret(token)?,
         )?)
     }
 }
@@ -71,7 +71,7 @@ impl AgentToken {
     pub fn from_str(s: &str, token: &[u8]) -> Result<AgentToken, MessageError> {
         Ok(jsonwebtoken::decode::<AgentToken>(
             s,
-            &DecodingKey::from_secret(token),
+            &DecodingKey::from_secret(token)?,
             &Validation::new(Algorithm::default()),
         )?
         .claims)
@@ -81,7 +81,7 @@ impl AgentToken {
         Ok(jsonwebtoken::encode(
             &Header::new(Algorithm::default()),
             self,
-            &EncodingKey::from_secret(token),
+            &EncodingKey::from_secret(token)?,
         )?)
     }
 }
@@ -98,7 +98,7 @@ impl AgentPublishToken {
     pub fn from_str(s: &str, token: &[u8]) -> Result<AgentPublishToken, MessageError> {
         Ok(jsonwebtoken::decode::<AgentPublishToken>(
             s,
-            &DecodingKey::from_secret(token),
+            &DecodingKey::from_secret(token)?,
             &Validation::new(Algorithm::default()),
         )?
         .claims)
@@ -108,7 +108,7 @@ impl AgentPublishToken {
         Ok(jsonwebtoken::encode(
             &Header::new(Algorithm::default()),
             self,
-            &EncodingKey::from_secret(token),
+            &EncodingKey::from_secret(token)?,
         )?)
     }
 }

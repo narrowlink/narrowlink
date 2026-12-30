@@ -245,7 +245,11 @@ mod tests {
 
     #[test]
     fn extracts_server_name_and_alpn_from_client_hello() {
-        let mut config = rustls::ClientConfig::builder()
+        #[allow(deprecated)]
+        let provider = rustls::crypto::ring::default_provider().into();
+        let mut config = rustls::ClientConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .unwrap()
             .with_root_certificates(rustls::RootCertStore::empty())
             .with_no_client_auth();
         config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
@@ -302,7 +306,11 @@ mod tests {
                     generated.cert.der().to_vec(),
                 ))
                 .unwrap();
-            let config = rustls::ClientConfig::builder()
+            #[allow(deprecated)]
+            let provider = rustls::crypto::ring::default_provider().into();
+            let config = rustls::ClientConfig::builder_with_provider(provider)
+                .with_safe_default_protocol_versions()
+                .unwrap()
                 .with_root_certificates(roots)
                 .with_no_client_auth();
             let connector = tokio_rustls::TlsConnector::from(Arc::new(config));
