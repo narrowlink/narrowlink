@@ -147,12 +147,14 @@ impl std::fmt::Debug for AgentInfo {
         if let Some(system_info) = &self.system_info.as_ref() {
             debug.field("system_info", system_info);
         }
-        if let Some(since) = &chrono::DateTime::from_timestamp(self.since as i64, 0) {
-            let datetime: chrono::DateTime<chrono::Local> =
-                chrono::DateTime::from_naive_utc_and_offset(
-                    since.naive_utc(),
-                    *chrono::Local::now().offset(),
-                );
+        if let Some(since) = i64::try_from(self.since)
+            .ok()
+            .and_then(|ts| time::OffsetDateTime::from_unix_timestamp(ts).ok())
+        {
+            let datetime = time::UtcOffset::local_offset_at(since)
+                .ok()
+                .and_then(|offset| since.checked_to_offset(offset))
+                .unwrap_or(since);
             debug.field("since", &datetime);
         }
         debug.field("ping", &self.ping);
@@ -164,5 +166,35 @@ impl FromStr for Connect {
     type Err = serde_json::Error;
     fn from_str(s: &str) -> Result<Self, <Self as FromStr>::Err> {
         serde_json::from_str(s)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::AgentInfo;
+
+    fn sample_agent_info(since: u64) -> AgentInfo {
+        AgentInfo {
+            name: "agent-1".to_owned(),
+            socket_addr: "127.0.0.1:8080".to_owned(),
+            forward_addr: None,
+            system_info: None,
+            publish_info: Vec::new(),
+            since,
+            ping: 12,
+        }
+    }
+
+    #[test]
+    fn agent_info_debug_formats_valid_timestamp() {
+        let formatted = format!("{:?}", sample_agent_info(1_700_000_000));
+        assert!(formatted.contains("since: "));
+        assert!(formatted.contains("2023-11-1"));
+    }
+
+    #[test]
+    fn agent_info_debug_omits_out_of_range_timestamp() {
+        let formatted = format!("{:?}", sample_agent_info(u64::MAX));
+        assert!(!formatted.contains("since:"));
     }
 }

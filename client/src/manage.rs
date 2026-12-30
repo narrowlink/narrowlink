@@ -334,14 +334,14 @@ impl ControlFactory {
                                 println!("\t\t{}", agent_publish_info);
                             }
                         }
-                        if let Some(since) =
-                            &chrono::DateTime::from_timestamp(agent.since as i64, 0)
+                        if let Some(since) = i64::try_from(agent.since)
+                            .ok()
+                            .and_then(|ts| ::time::OffsetDateTime::from_unix_timestamp(ts).ok())
                         {
-                            let datetime: chrono::DateTime<chrono::Local> =
-                                chrono::DateTime::from_naive_utc_and_offset(
-                                    since.naive_utc(),
-                                    *chrono::Local::now().offset(),
-                                );
+                            let datetime = ::time::UtcOffset::local_offset_at(since)
+                                .ok()
+                                .and_then(|offset| since.checked_to_offset(offset))
+                                .unwrap_or(since);
                             println!("\tConnection Time: {}", datetime);
                         }
                     }

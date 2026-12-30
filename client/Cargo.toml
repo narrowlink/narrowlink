@@ -64,7 +64,7 @@ hmac = { version = "0.13.0", default-features = false }
 rand = { version = "0.10.5", features = ["thread_rng"], default-features = false }
 dirs = { version = "7.0.0", default-features = false }
 uuid = { version = "1.30.0", features = ["v4"], default-features = false }
-chrono = { version = "0.4.46", default-features = false }
+time = { version = "0.3.55", default-features = false, features = ["local-offset"] }
 
 narrowlink-types = { version = "0.2.8", default-features = false }
 narrowlink-network = { version = "0.2.8", default-features = false }

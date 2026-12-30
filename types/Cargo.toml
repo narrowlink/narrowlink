@@ -33,5 +33,5 @@ regex-lite = { version = "0.1.9", default-features = false, features = [
 ] }
 hmac = { version = "0.13.0", default-features = false }
 sha3 = { version = "0.12.0", default-features = false }
-chrono = { version = "0.4.46", default-features = false, features = ["clock"] }
+time = { version = "0.3.55", default-features = false, features = ["local-offset"] }
 thiserror = { version = "2.0.27", default-features = false }
